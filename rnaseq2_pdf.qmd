@@ -1,0 +1,564 @@
+---
+title: "CMDD: FASTQ to Counts"
+author: "Amrit Singh"
+date: "July 30, 2026"
+date-format: "MMMM D, YYYY"
+
+format:
+  revealjs:
+    width: 1000
+    height: 750
+    margin: 0
+    center: false
+    css: rnaseq2_pdf.css
+    center-title-slide: false
+    title-slide-attributes:
+      data-background-image: bkg_slides/ubc-title-background.png
+      data-background-size: cover
+      data-background-position: center
+
+editor: visual
+---
+
+## Learning objectives
+
+By the end of this lecture, you should be able to:
+
+1.  *Explain* how to search for raw and processed gene-expression data on GEO.
+2.  *Outline* the steps of performing quality control on raw sequencing data.
+3.  *Describe* alignment and quantification of RNAseq data. 
+
+Generative AI was used to assist with slide organization, language editing, and the creation of selected original illustrations. All scientific content, references, and teaching materials were reviewed and verified by the instructor.
+
+------------------------------------------------------------------------
+
+## FASTQ file
+
+![](slide_images/fastq.png){.slide-image}
+
+------------------------------------------------------------------------
+
+## GEO datasets related to athersclerosis {.smaller}
+
+![](slide_images/geodatasets.png){.slide-image}
+
+------------------------------------------------------------------------
+
+## GSE230217 - Atherosclerosis datasets {.smaller}
+
+![](slide_images/athero_gse.png){.slide-image}
+
+------------------------------------------------------------------------
+
+## GEO SuperSeries (3 datasets)
+
+![](slide_images/GEO_superseries.png){.slide-image}
+
+------------------------------------------------------------------------
+
+## PBMC RNAseq dataset - GSE230214
+
+![](slide_images/athero_pbmc_rnaseq.png){.slide-image}
+
+------------------------------------------------------------------------
+
+## Study characteristics
+
+![](slide_images/study_n_bioprojectid.png){.slide-image}
+
+## Description of a randomly selected sample {.smaller}
+
+![](slide_images/sample_page.png){.slide-image}
+
+## Sequence Read Archive link
+
+![](slide_images/sample_sra.png){.slide-image}
+
+## Sample SRA id
+
+![](slide_images/sample_sra_id.png){.slide-image}
+
+## SRA download page for sample
+
+![](slide_images/sample_sra_download.png){.slide-image}
+
+## BioProject id
+
+![](slide_images/study_n_bioprojectid.png){.slide-image}
+
+## BioProject
+
+![](slide_images/bioproject.png){.slide-image}
+
+## High Performance Computing (HPC)
+
+![](slide_images/hpc.png){.slide-image}
+
+## Sockeye
+
+![](slide_images/sockeye.png){.slide-image}
+
+## Connect to Sockeye using Secure Shell (ssh) {.smaller}
+
+![](slide_images/ssh.png){.slide-image}
+
+```{r, eval=F, echo=TRUE}
+ssh CWL@sockeye.arc.ubc.ca
+```
+
+## Set up project
+
+#### make folder in user directory
+
+```{r, eval=F, echo=TRUE}
+cd /scratch/ALLOCATION/CWL
+mkdir -p GSE230214/{metadata,sra,fastq,logs}
+cd GSE230214
+```
+
+#### create local envir and install software
+
+```{r, eval=F, echo=TRUE}
+module load gcc
+module load miniconda3
+conda create -n sra_tools -c conda-forge -c bioconda \
+  pigz entrez-direct
+```
+
+#### use software from local envir
+
+```{r, eval=F, echo=TRUE}
+source "$(conda info --base)/etc/profile.d/conda.sh"
+conda activate sra_tools
+```
+
+## Search the SRA database
+
+```{r, eval=F, echo=TRUE}
+esearch -db sra -query PRJNA957897 |
+  efetch -format runinfo > metadata/SraRunInfo.csv
+```
+
+```{r, eval=F, echo=TRUE}
+(sra_tools) [singha53@login02 GSE230214]$ tree
+.
+├── fastq
+├── logs
+├── metadata
+│   └── SraRunInfo.csv
+└── sra
+```
+
+![](slide_images/sra_metadata.png){.slide-image}
+
+## Extract the SRR accessions
+
+```{r, eval=F, echo=TRUE}
+awk -F',' 'NR > 1 && $1 ~ /^SRR/ {print $1}' \
+  metadata/SraRunInfo.csv |
+  sort -u > metadata/SRR_accessions.txt
+```
+
+![](slide_images/srr_accessions.png){.slide-image}
+
+## Install SRA Toolkit
+
+```{r, eval=F, echo=TRUE}
+wget -O sratoolkit.tar.gz \
+  https://ftp-trace.ncbi.nlm.nih.gov/sra/sdk/current/sratoolkit.current-alma_linux64.tar.gz
+
+tar -xzf sratoolkit.tar.gz
+SRA_INSTALL=$(find "$HOME" -maxdepth 1 -type d \
+  -name "sratoolkit.*-alma_linux64" | sort -V | tail -n 1)
+echo "$SRA_INSTALL"
+ln -sfn "$SRA_INSTALL" "$HOME/sratoolkit"
+export PATH="$HOME/sratoolkit/bin:$PATH"
+
+which prefetch
+prefetch --version
+which fasterq-dump
+fasterq-dump --version
+echo 'export PATH="$HOME/sratoolkit/bin:$PATH"' >> "$HOME/.bashrc"
+source "$HOME/.bashrc"
+```
+
+## Download FASTQ files on the login node {.smaller}
+
+- download_fastq.sh
+
+```{r, eval=F, echo=TRUE}
+#!/usr/bin/env bash
+
+set -euo pipefail
+shopt -s nullglob
+
+export PATH="$HOME/sratoolkit/bin:$PATH"
+hash -r
+
+PROJECT_DIR="$PWD"
+ACCESSION_FILE="${PROJECT_DIR}/metadata/SRR_accessions.txt"
+SRA_DIR="${PROJECT_DIR}/sra"
+FASTQ_DIR="${PROJECT_DIR}/fastq"
+TMP_DIR="${PROJECT_DIR}/tmp"
+
+mkdir -p "$SRA_DIR" "$FASTQ_DIR" "$TMP_DIR"
+
+while read -r RUN; do
+    [[ -z "$RUN" ]] && continue
+
+    echo "Processing $RUN"
+
+    # Skip runs already converted and compressed.
+    if compgen -G "${FASTQ_DIR}/${RUN}*.fastq.gz" > /dev/null; then
+        echo "FASTQ already exists; skipping $RUN"
+        continue
+    fi
+
+    prefetch "$RUN" \
+        --max-size 100G \
+        --output-directory "$SRA_DIR"
+
+    fasterq-dump "${SRA_DIR}/${RUN}" \
+        --outdir "$FASTQ_DIR" \
+        --temp "$TMP_DIR" \
+        --threads 4 \
+        --split-files \
+        --progress
+
+    FASTQ_FILES=(
+        "${FASTQ_DIR}/${RUN}"*.fastq
+    )
+
+    if (( ${#FASTQ_FILES[@]} == 0 )); then
+        echo "ERROR: No FASTQ generated for $RUN"
+        exit 1
+    fi
+
+    for FILE in "${FASTQ_FILES[@]}"; do
+        gzip "$FILE"
+    done
+
+    echo "Completed $RUN"
+
+done < "$ACCESSION_FILE"
+```
+
+- run download_fastq.sh
+
+```{r, eval=F, echo=TRUE}
+chmod +x download_fastq.sh
+./download_fastq.sh
+```
+
+## QC FASTQ files
+
+```{r, eval=F, echo=TRUE}
+#!/bin/bash
+#SBATCH --job-name=fastqc_all32
+#SBATCH --account=st-singha53-1
+#SBATCH --time=01:00:00
+#SBATCH --nodes=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=16G
+#SBATCH --output=logs/%x_%j.out
+#SBATCH --error=logs/%x_%j.err
+
+set -euo pipefail
+
+# --- Paths (edit or override via env) ----------------------------------------
+# FASTQ_DIR: directory containing the 32 *.fastq.gz (e.g. the download OUT_DIR)
+FASTQ_DIR="${FASTQ_DIR:-$SCRATCH/GSE230214/fastq}"
+# Output locations
+FASTQC_DIR="${FASTQC_DIR:-${FASTQ_DIR}/fastqc_full}"   # per-run FastQC html+zip
+META_DIR="${META_DIR:-${FASTQ_DIR}/metadata}"          # multiqc report
+THREADS="${THREADS:-8}"
+
+mkdir -p "${FASTQC_DIR}" "${META_DIR}" logs
+
+# --- The 32 full runs (single-end; one file per SRR) --------------------------
+# Order matches metadata/fastq_urls.tsv. FastQC names outputs from basename:
+#   SRR24234848.fastq.gz  ->  SRR24234848_fastqc.{html,zip}
+RUNS=(
+  SRR24234872 SRR24234856 SRR24234871 SRR24234855
+  SRR24234870 SRR24234854 SRR24234869 SRR24234853
+  SRR24234868 SRR24234852 SRR24234867 SRR24234851
+  SRR24234866 SRR24234850 SRR24234865 SRR24234849
+  SRR24234864 SRR24234848 SRR24234879 SRR24234863
+  SRR24234878 SRR24234862 SRR24234877 SRR24234861
+  SRR24234876 SRR24234860 SRR24234875 SRR24234859
+  SRR24234874 SRR24234858 SRR24234873 SRR24234857
+)
+
+# --- Step 1: FastQC -----------------------------------------------------------
+# -t N      : process N files in parallel (one thread per file)
+# --nogroup : skip the per-base-grouping for very long reads (faster; matches
+#             what was run on quant32). Drop it if you want grouped base stats.
+# -o        : output dir. FastQC auto-detects gzip + single-end.
+echo "=== FastQC v0.12.1 on ${#RUNS[@]} full FASTQs (-t ${THREADS} --nogroup) ==="
+FASTQS=()
+for r in "${RUNS[@]}"; do
+  fq="${FASTQ_DIR}/${r}.fastq.gz"
+  if [ ! -f "$fq" ]; then
+    echo "ERROR: missing $fq" >&2
+    exit 1
+  fi
+  FASTQS+=("$fq")
+done
+
+fastqc -t "${THREADS}" --nogroup -o "${FASTQC_DIR}" "${FASTQS[@]}"
+
+# --- Step 2: MultiQC ----------------------------------------------------------
+# Run FROM the FastQC output dir so it discovers all 32 *_fastqc.zip reports.
+#   -q         : quiet
+#   -o         : output dir for the report + multiqc_report_data/
+#   --filename : base name of the report
+echo "=== MultiQC v1.35 aggregation over ${#RUNS[@]} reports ==="
+( cd "${FASTQC_DIR}" && multiqc -q -o "${META_DIR}" --filename multiqc_full_report . )
+
+echo ""
+echo "=== QC COMPLETE (all 32 runs) ==="
+echo "FastQC reports : ${FASTQC_DIR}/*_fastqc.{html,zip}  (32 each)"
+echo "MultiQC report : ${META_DIR}/multiqc_full_report.html"
+```
+
+## MultiQC report
+
+- The resulting number of reads sequenced for each samples differs:
+  * RNA quality and degradation
+  * library prep efficiency
+  * more doesnt mean better if duplication rate is high
+
+- Sample should have similar GC content
+  * if some samples differ from the majority than that may indicate contamination, adaptor sequences, PCR bias, etc.
+
+- Per Base N content
+  * peaks may indicate base-calling problems during particular sequencing cycles
+
+## MultiQC report
+
+- Duplication levels (aim for < 20%)
+  * caused by low RNA input, degraded RNA, too many PCR cycles during amplification
+
+- Adaptor can be removed via trimming
+
+- use alignment rates as the final call to drop samples
+
+## Alignment + Quantification
+
+![](slide_images/salmon.png){.slide-image}
+
+- Salmon index
+  * maps to genome and transcriptome (uses genome to prevent a read arising from a non-transcriptome region  being assign to an exon)
+  
+- Shared reads
+  * if a read is shared between transcripts then a probability is assigned to the read desribing its likelihood of belonging to the different transcripts (e.g. transcript A = 0.8 read, transcript B = 0.2 read)
+  
+- Correction for RNAseq biases
+  * GC-content bias
+  * sequence-specific bias near fragment ends
+  * fragment-length distribution
+  
+- quant.sf
+  * Name: transcript identifier
+  * Length: number of bases
+  * EffectiveLength: transcript length adjusted for fragment-length and sequence effects
+  * NumReads: estimated number of fragments assigned to the transcript (may have decimals)
+  * NumReads/EffectiveLength (R) = abundance of a given transcript
+  * TPM (transcripts per million)
+  
+$$
+\mathrm{TPM}_i =
+\frac{
+\frac{\mathrm{NumReads}_i}{\mathrm{EffectiveLength}_i}
+}{
+\sum_{j=1}^{n}
+\frac{\mathrm{NumReads}_j}{\mathrm{EffectiveLength}_j}
+}
+\times 10^6
+$$
+
+## Running salmon
+
+```{r, eval=F, echo=TRUE}
+#!/bin/bash
+set -e
+
+echo "=== Downloading reference files ==="
+cd /workspace
+
+# Download GENCODE v19 transcriptome
+curl -sL "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_19/gencode.v19.pc_transcripts.fa.gz" -o pc.fa.gz
+curl -sL "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_19/gencode.v19.lncRNA_transcripts.fa.gz" -o lnc.fa.gz
+zcat pc.fa.gz lnc.fa.gz > transcripts.fa
+
+# Download GRCh37 genome
+curl -sL "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_19/GRCh37.p13.genome.fa.gz" -o genome.fa.gz
+zcat genome.fa.gz > genome.fa
+
+# Build gentrome + decoys
+cat transcripts.fa genome.fa > gentrome.fa
+grep "^>" genome.fa | sed 's/^>\([^ ]*\).*/\1/' > decoys.txt
+echo "Decoys: $(wc -l < decoys.txt)"
+
+# Build index
+echo "=== Building index ==="
+salmon index -t gentrome.fa -d decoys.txt -i /workspace/salmon_index -k 31 -p 16
+echo "=== Index built ==="
+
+# Quantify each FASTQ
+mkdir -p /output/quant_results
+echo "srr	pct_mapped	num_processed	num_mapped" > /output/mapping_summary.tsv
+
+while IFS=$'\t' read -r SRR URL; do
+  [ "$SRR" = "srr" ] && continue
+  echo "=== Processing $SRR ==="
+  curl -sL "$URL" -o /workspace/${SRR}.fastq.gz
+  OUT_DIR=/output/quant_results/${SRR}
+  mkdir -p $OUT_DIR
+  salmon quant -i /workspace/salmon_index -l A -r /workspace/${SRR}.fastq.gz --seqBias --gcBias --validateMappings -p 16 -o $OUT_DIR
+  META=$OUT_DIR/aux_info/meta_info.json
+  if [ -f "$META" ]; then
+    PCT=$(python3 -c "import json; d=json.load(open('$META')); print(d.get('percent_mapped','?'))")
+    NPROC=$(python3 -c "import json; d=json.load(open('$META')); print(d.get('num_processed','?'))")
+    NMAP=$(python3 -c "import json; d=json.load(open('$META')); print(d.get('num_mapped','?'))")
+    echo -e "${SRR}\t${PCT}\t${NPROC}\t${NMAP}" >> /output/mapping_summary.tsv
+    echo "  $SRR: mapped=$PCT%"
+  fi
+  rm -f /workspace/${SRR}.fastq.gz
+done < /input/fastq_urls.tsv
+
+echo "=== All quantifications complete ==="
+echo "Total: $(find /output/quant_results -name quant.sf | wc -l)"
+```
+
+## MultiQC - Salmon
+
+```{r, eval=F, echo=TRUE}
+#!/bin/bash
+# --- Optional SLURM header (uncomment to submit with sbatch) -----------------
+#SBATCH --job-name=multiqc_salmon
+#SBATCH --account=st-singha53-1
+#SBATCH --time=00:10:00
+#SBATCH --nodes=1
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=2G
+#SBATCH --output=logs/%x_%j.out
+#SBATCH --error=logs/%x_%j.err
+
+set -euo pipefail
+
+# --- Paths (edit or override via env) ----------------------------------------
+PKG="${PKG:-/workspace/amadori_teaching_v1}"
+SALMON_DIR="${SALMON_DIR:-${PKG}/salmon_quant_slim}"   # input: 32 <SRR>/ dirs
+META_DIR="${META_DIR:-${PKG}/metadata}"                # output: report html
+
+mkdir -p "${META_DIR}" logs
+
+# --- Sanity check: the 3 QC files exist for all runs --------------------------
+n_meta=$(ls "${SALMON_DIR}"/*/aux_info/meta_info.json 2>/dev/null | wc -l)
+n_lfc=$(ls "${SALMON_DIR}"/*/lib_format_counts.json 2>/dev/null | wc -l)
+n_fld=$(ls "${SALMON_DIR}"/*/libParams/flenDist.txt 2>/dev/null | wc -l)
+echo "Salmon QC inputs found:"
+echo "  aux_info/meta_info.json : ${n_meta}"
+echo "  lib_format_counts.json  : ${n_lfc}"
+echo "  libParams/flenDist.txt  : ${n_fld}"
+if [ "${n_meta}" -eq 0 ]; then
+  echo "ERROR: no meta_info.json found under ${SALMON_DIR}/*/aux_info/." >&2
+  echo "The salmon module needs aux_info/meta_info.json to discover samples." >&2
+  exit 1
+fi
+
+# --- MultiQC: Salmon module only ----------------------------------------------
+# --module salmon : restrict to the Salmon log files (ignore anything else)
+# run FROM SALMON_DIR so the search path "." discovers all <SRR>/ subdirs
+#   -q         : quiet
+#   -o         : output dir for the report + _data/
+#   --filename : base name of the report
+echo ""
+echo "=== MultiQC v1.35 (salmon module) over ${SALMON_DIR} ==="
+( cd "${SALMON_DIR}" && multiqc -q --module salmon -o "${META_DIR}" --filename multiqc_salmon_report . )
+
+echo ""
+echo "=== SALMON MULTIQC COMPLETE ==="
+echo "Report : ${META_DIR}/multiqc_salmon_report.html"
+
+```
+
+## Download athero data
+
+- load libraries
+
+```{r, eval = FALSE, echo = TRUE}
+library(GEOquery)
+library(tidyverse)
+```
+
+- download RNAseq data
+
+```{r, eval = FALSE, echo = TRUE}
+gse <- getGEO("GSE230214")
+```
+
+## GSE230214 metadata 
+
+<br>
+
+-   Extract sample metadata from the GEO object.
+
+```{r, eval = FALSE, echo = TRUE}
+metadata <- pData(gse$GSE230214_series_matrix.txt.gz)
+```
+
+-   Select and rename the relevant variables.
+
+```{r, eval = FALSE, echo = TRUE}
+metadata <- metadata %>%
+  select(
+    "title"
+  ) %>%
+  separate(
+    title,
+    into = c("condition", "sample_id"),
+    sep = "_",
+    extra = "merge"
+  )
+metadata$count_id <- sub(
+  "_S[0-9]+_L00([0-9]+)$",
+  "_\\1",
+  metadata$sample_id
+)
+head(metadata)
+```
+
+## Extract gene-expression data
+
+```{r, eval = FALSE, echo = TRUE}
+getGEOSuppFiles(
+  "GSE230214",
+  makeDirectory = TRUE
+)
+
+counts <- read.delim(
+  "GSE230214/GSE230214_PBMC_counts.txt.gz",
+  header = TRUE,
+  check.names = FALSE,
+  row.names = 1
+)
+
+dim(counts)
+head(counts)
+
+```
+## make order of samples match
+
+```{r, eval = FALSE, echo = TRUE}
+metadata$count_id == colnames(counts)
+
+counts <- counts[, metadata$count_id]
+all(metadata$count_id == colnames(counts))
+```
+
+
+
+
+

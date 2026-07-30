@@ -1,0 +1,31 @@
+{
+    "id": "764645D3",
+    "path": "D:/CMDD_ FASTQ_to_Counts/rnaseq2.qmd",
+    "project_path": "rnaseq2.qmd",
+    "type": "quarto_markdown",
+    "hash": "0",
+    "contents": "",
+    "dirty": true,
+    "created": 1785430282290.0,
+    "source_on_save": false,
+    "relative_order": 1,
+    "properties": {
+        "rmdVisualMode": "true",
+        "rmdVisualWrapConfigured": "true",
+        "source_window_id": "",
+        "Source": "Source",
+        "docOutlineVisible": "1",
+        "cursorPosition": "114,0",
+        "scrollLine": "0",
+        "rmdVisualModeLocation": "1702:9034.1337890625",
+        "rmdVisualCollapsedChunks": ""
+    },
+    "folds": "",
+    "lastKnownWriteTime": 1785430288,
+    "encoding": "UTF-8",
+    "collab_server": "",
+    "source_window": "",
+    "last_content_update": 1785433654239,
+    "read_only": false,
+    "read_only_alternatives": []
+}
